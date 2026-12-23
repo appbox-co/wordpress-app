@@ -155,6 +155,15 @@ enable_core_auto_updates_by_default() {
     fi
 }
 
+# Only on an upgrade, not on a restart. Every site reaches a new image through
+# an upgrade, and replacing the values signs all users out and can break plugins
+# that encrypt settings with them, so it happens when the customer has just
+# updated and the release notes warn about it.
+replace_published_salts() {
+    /usr/local/bin/replace-published-salts "${CORE_PATH}/wp-config.php" \
+        || log "Published authentication keys and salts were not replaced; continuing startup"
+}
+
 # Re-own paths under the WordPress root that the app user does not own, and
 # set directories to 0755 and files to 0644 (0775 and 0664 in wp-content), in
 # one walk: walking a large site is slow on some storage. Only paths that are
@@ -242,6 +251,7 @@ upgrade_install() {
     wait_for_wordpress_cli
     wp_cli core update-db
     enable_core_auto_updates_by_default
+    replace_published_salts
     set_permissions
 }
 

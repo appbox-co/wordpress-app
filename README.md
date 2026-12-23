@@ -16,7 +16,7 @@ Existing instances must keep these values and paths unchanged during upgrades:
 - Table prefix: `wp_`
 - Container listeners: `80` and `443`
 
-The image treats an existing `/home/appbox/public_html/wp-config.php` as upgrade state. It preserves `wp-content`, salts, database credentials, and MySQL data, then runs `wp core update-db`. It only copies bundled core files when their version is at least as new as the installed core, so an Appbox image update cannot roll back a WordPress automatic update.
+The image treats an existing `/home/appbox/public_html/wp-config.php` as upgrade state. It preserves `wp-content`, the site's own salts, database credentials, and MySQL data, then runs `wp core update-db`. It only copies bundled core files when their version is at least as new as the installed core, so an Appbox image update cannot roll back a WordPress automatic update.
 
 WordPress core automatic updates are enabled for new installs. During upgrade, the image enables them in an existing `wp-config.php` only when that site has no explicit `WP_AUTO_UPDATE_CORE` setting. An explicit site setting and other WordPress update controls remain in effect. Plugin and theme updates remain under each site's own settings.
 
@@ -47,7 +47,13 @@ On upgrade:
 3. `wp core update-db` runs against the existing database.
 4. The installed callback is posted.
 
-Ordinary restarts do not regenerate salts.
+### Published keys and salts
+
+Some older images gave every site the same eight authentication keys and salts, and those values are in our public repositories. On an upgrade, `/usr/local/bin/replace-published-salts` compares each value in `wp-config.php` with SHA-384 hashes of the published ones and replaces only those that match. A site with its own values keeps its file byte for byte. If the new file does not pass `php -l` or cannot be written, the old one stays in place, setup logs it and the site still starts.
+
+Replacing the values signs every user out once. Plugins that encrypt stored settings with the keys or salts can no longer read those settings, so they have to be entered again.
+
+A restart never changes keys or salts, including published ones that come back with a restored `wp-config.php`. The next upgrade replaces those.
 
 ## Password Recovery
 
@@ -61,11 +67,11 @@ The script uses WP-CLI and requires the bundled MySQL service to be running.
 
 ## Build
 
-Builds and pushes for release run on the dedicated Appbox builder from an archive of the exact pushed Git commit. Build for `linux/amd64`, run `./release-gate.sh repo.cylo.net/wordpress:7.1.2-4` against the built image, then push the new tag.
+Builds and pushes for release run on the dedicated Appbox builder from an archive of the exact pushed Git commit. Build for `linux/amd64`, run `./release-gate.sh repo.cylo.net/wordpress:7.1.2-5` against the built image, then push the new tag.
 
 `PHP85_MIN_VERSION` in the Dockerfile is the oldest acceptable version of Ubuntu's php8.5 packages. Set it to the version from the Ubuntu security notice before a security release; the build fails while it is empty or apt cannot install that version, and the gate checks every php8.5 package in the image against it. `sources/mysqld.cnf` enables `mysql_native_password`, which MySQL 8.4 disables by default, so databases from older Appbox WordPress releases whose accounts still use it keep working.
 
-A trial build of unreleased changes is tagged `local/wordpress-trial:<tag>`, is never pushed, and is gated with `./release-gate.sh local/wordpress-trial:7.1.2-4 repo.cylo.net/wordpress:7.1.2-4`, which runs every check and confirms the release tag is still absent from the registry. Record the registry digest and add it to `appbox.yml` before a separate catalogue import.
+A trial build of unreleased changes is tagged `local/wordpress-trial:<tag>`, is never pushed, and is gated with `./release-gate.sh local/wordpress-trial:7.1.2-5 repo.cylo.net/wordpress:7.1.2-5`, which runs every check and confirms the release tag is still absent from the registry. Record the registry digest and add it to `appbox.yml` before a separate catalogue import.
 
 ## Appbox Import
 
