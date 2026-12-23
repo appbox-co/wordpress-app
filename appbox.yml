@@ -44,7 +44,7 @@ behavior:
   allow_downgrade: false
   ssl_restart: false
   restart_text: "Restart WordPress, PHP-FPM, Nginx, and the bundled database."
-  update_text: "Back up /public_html and /mysql_data before upgrading. WordPress core and database migrations are supported, but older themes and plugins may not be compatible with WordPress 7/PHP 8.5 and can cause a critical error. Update or disable all plugins before upgrading, then re-enable them one at a time after confirming the site loads. Verify any custom or premium theme/plugin compatibility before proceeding."
+  update_text: "Back up /public_html and /mysql_data before upgrading. WordPress core and database migrations are supported, but older themes and plugins may not be compatible with WordPress 7/PHP 8.5 and can cause a critical error. Update or disable all plugins before upgrading, then re-enable them one at a time after confirming the site loads. Verify any custom or premium theme/plugin compatibility before proceeding. If your site still uses the authentication keys and salts that some older Appbox WordPress releases shared between sites, the update replaces them. Everyone is then signed out once, and plugins that encrypt their settings with those keys may need passwords or API keys entered again."
 
 install:
   pre_description: "Choose the initial WordPress administrator details. Existing instances keep their saved values during upgrades."

@@ -1,10 +1,10 @@
 #!/bin/bash
 set -Eeuo pipefail
 
-release_ref="repo.cylo.net/wordpress:7.1.2-4"
+release_ref="repo.cylo.net/wordpress:7.1.2-5"
 usage() {
     echo "Usage: release-gate.sh ${release_ref}" >&2
-    echo "       release-gate.sh local/wordpress-trial:7.1.2-4 ${release_ref}   (trial build, never pushed)" >&2
+    echo "       release-gate.sh local/wordpress-trial:7.1.2-5 ${release_ref}   (trial build, never pushed)" >&2
     exit 2
 }
 case $# in
@@ -16,15 +16,18 @@ esac
 image_ref="$1"
 gate_dir="$(cd "$(dirname "$0")" && pwd)"
 baseline_ref="repo.cylo.net/wordpress@sha256:f40b3d3637e5457fdb5f2acce820da5106c230ee9280749bd6bac564031fe79d"
-# The deployed 7.1.2-2 image that 7.1.2-4 replaces; the PHP module lists must match it.
+# The 7.1.2-2 image, which sites still run; the PHP module lists must match it.
 deployed_ref="repo.cylo.net/wordpress@sha256:1453be2f375879c4342edbfc88644f643dcc4095229d221e00f508fc4cf30923"
 # The mutable wordpress:latest line (catalogue version latest-4) that the
-# release moves onto 7.1.2-4. Only its current Ubuntu 24.04 / PHP 8.3 build
+# release moves onto 7.1.2-5. Only its current Ubuntu 24.04 / PHP 8.3 build
 # is still in the registry. The Ubuntu 20.04 / PHP 7.4 build that 17 live
 # instances run (sha256:dcd14f5eb6ac90fed9d14b44856329af8eb3797c9f606c25a604b31c62bfa17b)
 # returns MANIFEST_UNKNOWN from repo.cylo.net and the node repo caches, so
 # this gate does not cover the 20.04 upgrade path.
 legacy_noble_ref="repo.cylo.net/wordpress@sha256:c3f4b3726aa0d6a26a4e85f52ab6e80d8bc2a96036216fbb3ae9a09fa57899c7"
+# The last wp-config.php in this repository with the keys and salts that older
+# images gave every site.
+published_config_url="https://raw.githubusercontent.com/appbox-co/wordpress-app/2f3e57ebf9d7d54e305942f562fa68fdecf95328/sources/wp-config.php"
 wp_path="/home/appbox/public_html"
 gate_root="$(mktemp -d /home/appbox/builds/wordpress-gate.XXXXXX)"
 
@@ -44,13 +47,16 @@ prev_upgrade_container="wp-gate-prev-upgrade-${gate_suffix}"
 slow_mysql_container="wp-gate-slow-mysql-${gate_suffix}"
 dead_mysql_container="wp-gate-dead-mysql-${gate_suffix}"
 capped_mysql_container="wp-gate-capped-mysql-${gate_suffix}"
+salts_container="wp-gate-salts-${gate_suffix}"
+salts_upgrade_container="wp-gate-salts-upgrade-${gate_suffix}"
 test_password="$(openssl rand -base64 30)"
 
 cleanup() {
     docker rm -f "${fresh_container}" "${legacy_container}" "${upgrade_container}" \
         "${noble_container}" "${noble_upgrade_container}" \
         "${prev_container}" "${prev_upgrade_container}" \
-        "${slow_mysql_container}" "${dead_mysql_container}" "${capped_mysql_container}" >/dev/null 2>&1 || true
+        "${slow_mysql_container}" "${dead_mysql_container}" "${capped_mysql_container}" \
+        "${salts_container}" "${salts_upgrade_container}" >/dev/null 2>&1 || true
     if [[ "${gate_root}" =~ ^/home/appbox/builds/wordpress-gate\.[A-Za-z0-9]{6}$ ]]; then
         docker run --rm --platform linux/amd64 --entrypoint sh \
             -v "${gate_root}:/gate" "${image_ref}" \
@@ -222,6 +228,33 @@ check_app_user_upload() {
         || fail "${container}: WordPress cannot save an upload as the app user"
 }
 
+config_hash() {
+    docker exec "$1" sha256sum "${wp_path}/wp-config.php" | cut -d' ' -f1
+}
+
+# Number of lines in the site's wp-config.php that hold a published key or salt.
+published_salts_in() {
+    docker exec "$1" cat "${wp_path}/wp-config.php" | grep -cFf "${gate_root}/published-values" || true
+}
+
+# Sign in as the administrator through nginx and PHP-FPM. The cookies are kept
+# on the site's config volume, so they outlive the container.
+sign_in() {
+    docker exec "$1" sh -c 'curl -ksS -o /dev/null --resolve wordpress-gate.local:443:127.0.0.1 \
+        -H "X-Forwarded-Proto: https" -c /home/appbox/config/gate-cookies \
+        --data-urlencode "log=${WP_ADMIN_USER}" --data-urlencode "pwd=${WP_ADMIN_PASSWORD}" \
+        https://wordpress-gate.local/wp-login.php'
+    [[ "$(profile_status "$1")" == "200" ]] || fail "$1: the administrator could not sign in"
+}
+
+# HTTP status of the profile page with the cookies of the last sign_in: 200
+# while they are valid, 302 to the login page once they are not.
+profile_status() {
+    docker exec "$1" curl -ksS -o /dev/null -w '%{http_code}' --resolve wordpress-gate.local:443:127.0.0.1 \
+        -H 'X-Forwarded-Proto: https' -b /home/appbox/config/gate-cookies \
+        https://wordpress-gate.local/wp-admin/profile.php
+}
+
 # Install a site with a legacy wordpress:latest image, add content, switch
 # its root account to mysql_native_password, then start the release image on
 # the same volumes, as `apps update` does. The legacy images install MySQL 8.0
@@ -361,6 +394,15 @@ docker run --rm --network none -v "${gate_dir}/release:/release:ro" --entrypoint
     /release/multipart-smoke.sh php8.5 \
     || fail "multipart upload smoke test failed"
 
+echo "== Published keys and salts (single files)"
+mkdir "${gate_root}/published"
+curl -fsS "${published_config_url}" -o "${gate_root}/published/wp-config.php"
+sed -nE "s/^define\('[A-Z_]+_(KEY|SALT)', *'(.*)'\);\$/\2/p" "${gate_root}/published/wp-config.php" > "${gate_root}/published-values"
+[[ "$(wc -l < "${gate_root}/published-values")" == "8" ]] || fail "the published wp-config.php does not hold eight keys and salts"
+docker run --rm --network none -v "${gate_dir}/release:/release:ro" -v "${gate_root}/published:/published:ro" \
+    --entrypoint php "${image_ref}" /release/published-salts-check.php /published/wp-config.php \
+    || fail "published keys and salts are not replaced as expected"
+
 echo "== Regression checks"
 for check in "${gate_dir}"/release/regression/*.sh; do
     [[ -e "${check}" ]] || continue
@@ -408,10 +450,11 @@ check_fpm_upload "${fresh_container}"
     || fail "core install no longer creates an uploads folder; the ownership check below would not cover it"
 check_owned_by_app_user "${fresh_container}"
 check_app_user_upload "${fresh_container}"
-fresh_config_hash="$(docker exec "${fresh_container}" sha256sum "${wp_path}/wp-config.php" | cut -d' ' -f1)"
+[[ "$(published_salts_in "${fresh_container}")" == "0" ]] || fail "a fresh install has published keys or salts"
+fresh_config_hash="$(config_hash "${fresh_container}")"
 docker restart "${fresh_container}" >/dev/null
 wait_ready "${fresh_container}"
-[[ "$(docker exec "${fresh_container}" sha256sum "${wp_path}/wp-config.php" | cut -d' ' -f1)" == "${fresh_config_hash}" ]] \
+[[ "$(config_hash "${fresh_container}")" == "${fresh_config_hash}" ]] \
     || fail "restart changed WordPress configuration or salts"
 check_owned_by_app_user "${fresh_container}"
 docker rm -f "${fresh_container}" >/dev/null
@@ -483,6 +526,8 @@ docker exec "${prev_container}" mkdir -p "${wp_path}/wp-content/uploads"
 docker exec "${prev_container}" touch "${wp_path}/wp-content/uploads/release-gate-marker"
 prev_salt_hash="$(docker exec "${prev_container}" wp --allow-root --path="${wp_path}" \
     config get AUTH_KEY | sha256sum | cut -d' ' -f1)"
+prev_config_hash="$(config_hash "${prev_container}")"
+sign_in "${prev_container}"
 docker rm -f "${prev_container}" >/dev/null
 # Stands in for plugins that create files when WordPress loads. Setup's
 # wp-cli calls run as root, so the folder this one creates must end up owned
@@ -518,6 +563,10 @@ check_fpm_upload "${prev_upgrade_container}"
 [[ "$(docker exec "${prev_upgrade_container}" wp --allow-root --path="${wp_path}" \
     config get AUTH_KEY | sha256sum | cut -d' ' -f1)" == "${prev_salt_hash}" ]] \
     || fail "7.1.2-2 authentication salts changed"
+[[ "$(config_hash "${prev_upgrade_container}")" == "${prev_config_hash}" ]] \
+    || fail "the upgrade changed the wp-config.php of a site with its own keys and salts"
+[[ "$(profile_status "${prev_upgrade_container}")" == "200" ]] \
+    || fail "the upgrade signed out a site with its own keys and salts"
 [[ "$(docker exec "${prev_upgrade_container}" stat -c '%u %a' "${wp_path}/${root_owned_rel}")" == "0 600" ]] \
     || fail "the read-only root-owned fixture changed; it no longer tests an unchangeable file"
 # Docker created the fixture's parent directory as root; startup must re-own it.
@@ -538,6 +587,33 @@ wait_ready "${prev_upgrade_container}"
     || fail "restart did not re-own a root-owned file in public_html"
 echo "7.1.2-2 site upgraded and restarted with an unchangeable root-owned file in public_html"
 docker rm -f "${prev_upgrade_container}" >/dev/null
+
+echo "== Upgrade of a site that still has the published keys and salts"
+launch "${salts_container}" "${gate_root}/salts" "${image_ref}"
+sed "s#WP_URL#https://wordpress-gate.local#g" "${gate_root}/published/wp-config.php" \
+    | docker exec -i "${salts_container}" sh -c "cat > '${wp_path}/wp-config.php'"
+# Only an upgrade replaces them: a restart must not sign users out.
+docker restart "${salts_container}" >/dev/null
+wait_ready "${salts_container}"
+[[ "$(published_salts_in "${salts_container}")" == "8" ]] || fail "a restart changed the published keys and salts"
+sign_in "${salts_container}"
+docker rm -f "${salts_container}" >/dev/null
+launch "${salts_upgrade_container}" "${gate_root}/salts" "${image_ref}"
+docker logs "${salts_upgrade_container}" 2>&1 | grep -F "Replaced 8 published authentication keys and salts" \
+    || fail "the upgrade did not log that it replaced the published keys and salts"
+[[ "$(published_salts_in "${salts_upgrade_container}")" == "0" ]] || fail "the upgrade left published keys or salts"
+check_core_updates "${salts_upgrade_container}" 7.1.2
+check_owned_by_app_user "${salts_upgrade_container}"
+[[ "$(profile_status "${salts_upgrade_container}")" == "302" ]] \
+    || fail "a cookie signed with the published keys and salts is still accepted"
+sign_in "${salts_upgrade_container}"
+salts_config_hash="$(config_hash "${salts_upgrade_container}")"
+docker restart "${salts_upgrade_container}" >/dev/null
+wait_ready "${salts_upgrade_container}"
+[[ "$(config_hash "${salts_upgrade_container}")" == "${salts_config_hash}" ]] || fail "a restart changed the new keys and salts"
+[[ "$(profile_status "${salts_upgrade_container}")" == "200" ]] || fail "a restart after the upgrade signed users out"
+echo "published keys and salts replaced on upgrade; signing in works and lasts across a restart"
+docker rm -f "${salts_upgrade_container}" >/dev/null
 
 echo "== Registry tag must not exist"
 # A 404 from the authenticated registry API proves the exact tag is unused.
