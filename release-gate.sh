@@ -76,13 +76,17 @@ salts_upgrade_container="wp-gate-salts-upgrade-${gate_suffix}"
 test_password="$(openssl rand -base64 30)"
 
 cleanup() {
-    docker rm -f "${fresh_container}" "${legacy_container}" "${upgrade_container}" \
+    # Repeated signals must not stop the cleanup and leave files in memory. The
+    # docker client acts on Ctrl-C even when the shell ignores it, so it runs
+    # outside the terminal's process group.
+    trap '' INT TERM HUP
+    setsid --wait docker rm -f "${fresh_container}" "${legacy_container}" "${upgrade_container}" \
         "${noble_container}" "${noble_upgrade_container}" \
         "${prev_container}" "${prev_upgrade_container}" \
         "${slow_mysql_container}" "${dead_mysql_container}" "${capped_mysql_container}" \
         "${salts_container}" "${salts_upgrade_container}" >/dev/null 2>&1 || true
     if [[ "${gate_root}" =~ ${gate_root_pattern} ]]; then
-        docker run --rm --platform linux/amd64 --entrypoint sh \
+        setsid --wait docker run --rm --platform linux/amd64 --entrypoint sh \
             -v "${gate_root}:/gate" "${image_ref}" \
             -c 'find /gate -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +' >/dev/null 2>&1 || true
         rmdir -- "${gate_root}" || echo "Builder cleanup needed at ${gate_root}" >&2
