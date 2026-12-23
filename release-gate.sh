@@ -29,9 +29,33 @@ legacy_noble_ref="repo.cylo.net/wordpress@sha256:c3f4b3726aa0d6a26a4e85f52ab6e80
 # images gave every site.
 published_config_url="https://raw.githubusercontent.com/appbox-co/wordpress-app/2f3e57ebf9d7d54e305942f562fa68fdecf95328/sources/wp-config.php"
 wp_path="/home/appbox/public_html"
-gate_root="$(mktemp -d /home/appbox/builds/wordpress-gate.XXXXXX)"
 
-if [[ ! "${gate_root}" =~ ^/home/appbox/builds/wordpress-gate\.[A-Za-z0-9]{6}$ ]]; then
+# The test sites' files and databases go in a new directory on the builder's
+# shared disk, or in memory with GATE_WORK_ROOT=/dev/shm for when that disk is
+# too slow for the time limits in the checks.
+gate_work_root="${GATE_WORK_ROOT:-/home/appbox/builds}"
+gate_root_pattern='^(/home/appbox/builds|/dev/shm)/wordpress-gate\.[A-Za-z0-9]{6}$'
+case "${gate_work_root}" in
+    /home/appbox/builds) ;;
+    /dev/shm)
+        # A run peaks at about 1.7 GB of files and 0.5 GB for its containers.
+        # /dev/shm can report more free space than there is free memory.
+        needed_mb=4096
+        shm_mb="$(df --output=avail -BM /dev/shm | tail -1 | tr -dc 0-9)"
+        memory_mb="$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)"
+        if (( shm_mb < needed_mb || memory_mb < needed_mb )); then
+            echo "GATE_WORK_ROOT=/dev/shm needs ${needed_mb} MB, but /dev/shm has ${shm_mb} MB free and the builder has ${memory_mb} MB of memory available" >&2
+            exit 1
+        fi
+        ;;
+    *)
+        echo "GATE_WORK_ROOT must be /home/appbox/builds (the default) or /dev/shm" >&2
+        exit 2
+        ;;
+esac
+gate_root="$(mktemp -d "${gate_work_root}/wordpress-gate.XXXXXX")"
+
+if [[ ! "${gate_root}" =~ ${gate_root_pattern} ]]; then
     echo "Unexpected release-gate directory" >&2
     exit 1
 fi
@@ -52,13 +76,17 @@ salts_upgrade_container="wp-gate-salts-upgrade-${gate_suffix}"
 test_password="$(openssl rand -base64 30)"
 
 cleanup() {
-    docker rm -f "${fresh_container}" "${legacy_container}" "${upgrade_container}" \
+    # Repeated signals must not stop the cleanup and leave files in memory. The
+    # docker client acts on Ctrl-C even when the shell ignores it, so it runs
+    # outside the terminal's process group.
+    trap '' INT TERM HUP
+    setsid --wait docker rm -f "${fresh_container}" "${legacy_container}" "${upgrade_container}" \
         "${noble_container}" "${noble_upgrade_container}" \
         "${prev_container}" "${prev_upgrade_container}" \
         "${slow_mysql_container}" "${dead_mysql_container}" "${capped_mysql_container}" \
         "${salts_container}" "${salts_upgrade_container}" >/dev/null 2>&1 || true
-    if [[ "${gate_root}" =~ ^/home/appbox/builds/wordpress-gate\.[A-Za-z0-9]{6}$ ]]; then
-        docker run --rm --platform linux/amd64 --entrypoint sh \
+    if [[ "${gate_root}" =~ ${gate_root_pattern} ]]; then
+        setsid --wait docker run --rm --platform linux/amd64 --entrypoint sh \
             -v "${gate_root}:/gate" "${image_ref}" \
             -c 'find /gate -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +' >/dev/null 2>&1 || true
         rmdir -- "${gate_root}" || echo "Builder cleanup needed at ${gate_root}" >&2
@@ -337,7 +365,7 @@ legacy_upgrade() {
     echo "${label}: upgraded to ${release_ref##*:} with content, uploads, salts and the root login kept"
 }
 
-echo "== Mode: ${mode} (${image_ref}, release tag ${release_ref})"
+echo "== Mode: ${mode} (${image_ref}, release tag ${release_ref}, work directory ${gate_root})"
 [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "${image_ref}")" == "linux/amd64" ]] \
     || fail "built image is not linux/amd64"
 [[ "$(docker run --rm --entrypoint php "${image_ref}" -r \
@@ -656,4 +684,4 @@ except Exception as error:
 print(f'Authenticated registry confirms {sys.argv[1]} is not in the registry yet')
 PY
 
-echo "PASS (${mode}): WordPress ${release_ref##*:} release gate passed for ${image_ref}"
+echo "PASS (${mode}): WordPress ${release_ref##*:} release gate passed for ${image_ref} (work directory under ${gate_work_root})"
