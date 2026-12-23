@@ -451,10 +451,10 @@ check_fpm_upload "${fresh_container}"
 check_owned_by_app_user "${fresh_container}"
 check_app_user_upload "${fresh_container}"
 [[ "$(published_salts_in "${fresh_container}")" == "0" ]] || fail "a fresh install has published keys or salts"
-fresh_config_hash="$(docker exec "${fresh_container}" sha256sum "${wp_path}/wp-config.php" | cut -d' ' -f1)"
+fresh_config_hash="$(config_hash "${fresh_container}")"
 docker restart "${fresh_container}" >/dev/null
 wait_ready "${fresh_container}"
-[[ "$(docker exec "${fresh_container}" sha256sum "${wp_path}/wp-config.php" | cut -d' ' -f1)" == "${fresh_config_hash}" ]] \
+[[ "$(config_hash "${fresh_container}")" == "${fresh_config_hash}" ]] \
     || fail "restart changed WordPress configuration or salts"
 check_owned_by_app_user "${fresh_container}"
 docker rm -f "${fresh_container}" >/dev/null

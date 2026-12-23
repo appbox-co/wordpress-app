@@ -157,8 +157,11 @@ enable_core_auto_updates_by_default() {
 
 # Only on an upgrade, not on a restart. Every site reaches a new image through
 # an upgrade, and replacing the values signs all users out and can break plugins
-# that encrypt settings with them, so it happens when the customer has just
-# updated and the release notes warn about it.
+# that encrypt settings with them. The customer is warned about that before an
+# update (update_text in appbox.yml), but not before a restart.
+#
+# generate_wp_salts cannot do this: it rewrites everything from AUTH_KEY to
+# NONCE_SALT, including a site's own values and any code between them.
 replace_published_salts() {
     /usr/local/bin/replace-published-salts "${CORE_PATH}/wp-config.php" \
         || log "Published authentication keys and salts were not replaced; continuing startup"

@@ -3,11 +3,11 @@
 /*
  * Usage: replace-published-salts <wp-config.php>
  *
- * Some older Appbox WordPress images gave every site the same eight authentication
- * keys and salts, and those values are in our public repositories. Replace
- * each one still in wp-config.php with a random value. The file belongs to the
- * customer: nothing else in it changes, and a file without a published value
- * is not written at all.
+ * Some older Appbox WordPress images gave every site the same eight
+ * authentication keys and salts, and those values are in our public
+ * repositories. Replace each one still in wp-config.php with a random value.
+ * The file belongs to the customer: nothing else in it changes, and a file
+ * without a published value is not written at all.
  */
 
 // SHA-384 of the published values, so that the image does not carry them.
